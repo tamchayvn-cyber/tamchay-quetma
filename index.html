@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quét mã vạch – Tâm Chay Food</title>
+<!--
+  TRANG QUÉT MÃ VẠCH RIÊNG – đặt trên GitHub Pages (HTTPS) để camera chạy được trên iPhone & Android.
+  Web Tâm Chay (Google Apps Script) mở trang này bằng nút 📷; mỗi mã quét được gửi ngay về phiếu đang mở
+  (window.opener.postMessage) và phiếu trả lại tên sản phẩm để hiện ✔ / ✖.
+  Không lưu gì, không gửi dữ liệu đi đâu khác ngoài cửa sổ đã mở trang này.
+-->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .top { display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 14px 10px; background: #2e7d32; }
+  .top b { flex: 1; font-size: 17px; }
+  .top span { font-size: 13px; opacity: .9; }
+  #cam { flex: 1; position: relative; overflow: hidden; background: #111; min-height: 220px; }
+  #cam video { width: 100% !important; height: 100% !important; object-fit: cover; }
+  #reader { width: 100%; height: 100%; }
+  #reader video { object-fit: cover; }
+  .khung { position: absolute; left: 8%; right: 8%; top: 36%; height: 26%; border: 3px solid #4caf50; border-radius: 14px; box-shadow: 0 0 0 2000px rgba(0,0,0,.35); pointer-events: none; transition: border-color .15s; }
+  .khung.ok { border-color: #fff; }
+  .goi-y { position: absolute; top: 10px; left: 0; right: 0; text-align: center; font-size: 14px; text-shadow: 0 1px 3px #000; z-index: 2; }
+  #tb { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 3; padding: 12px 14px; border-radius: 12px; font-weight: 700; font-size: 16px; display: none; }
+  #tb.ok { background: rgba(46,125,50,.95); display: block; } #tb.loi { background: rgba(198,40,40,.95); display: block; } #tb.cho { background: rgba(55,65,81,.95); display: block; }
+  .bot { background: #fff; color: #111; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
+  .tay { display: flex; gap: 8px; }
+  .tay input { flex: 1; height: 46px; border: 1px solid #d1d5db; border-radius: 12px; padding: 0 12px; font-size: 16px; }
+  .tay button { height: 46px; border: none; border-radius: 12px; padding: 0 16px; font-size: 15px; font-weight: 700; background: #e5e7eb; }
+  #ds { max-height: 22vh; overflow: auto; margin: 8px 0; font-size: 14px; }
+  #ds div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 2px; border-bottom: 1px solid #f1f1f1; }
+  #ds div:last-child { border: none; }
+  #ds .x { color: #c62828; } #ds .v { color: #2e7d32; } #ds small { color: #6b7280; white-space: nowrap; }
+  .nut { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
+  .nut button { height: 50px; border: none; border-radius: 12px; font-size: 16px; font-weight: 800; }
+  .nut .xong { background: #2e7d32; color: #fff; }
+  .nut .den { background: #f3f4f6; color: #111; }
+  .canh { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; border-radius: 10px; padding: 8px 10px; font-size: 13px; margin-bottom: 8px; display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top"><b>📷 Quét mã vạch</b><span id="dem">0 mã</span></div>
+  <div id="cam">
+    <div class="goi-y">Đưa mã vạch vào khung xanh – quét liên tục</div>
+    <div id="reader"></div>
+    <div class="khung" id="khung"></div>
+    <div id="tb"></div>
+  </div>
+  <div class="bot">
+    <div class="canh" id="canh"></div>
+    <div class="tay">
+      <input id="maTay" inputmode="numeric" placeholder="Không quét được? Gõ mã vào đây" onkeydown="if(event.key==='Enter'){event.preventDefault();guiTay();}">
+      <button type="button" onclick="guiTay()">Thêm</button>
+    </div>
+    <div id="ds"></div>
+    <div class="nut"><button type="button" class="den" id="nutDen" onclick="batDen()">🔦 Đèn</button><button type="button" class="xong" onclick="xong()">✔ Xong – về phiếu</button></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  var phieu = window.opener || null;          // cửa sổ phiếu (web Tâm Chay) đã mở trang này
+  var daQuet = [], cuoi = { ma: '', luc: 0 }, cho = {};
+  var qr = null, stream = null, track = null, den = false;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function bao(kieu, txt) { var t = $('tb'); t.className = kieu; t.innerHTML = txt; clearTimeout(bao._t); bao._t = setTimeout(function () { t.className = ''; }, 2600); }
+  function canh(txt) { var c = $('canh'); c.innerHTML = txt; c.style.display = txt ? 'block' : 'none'; }
+  function rung() { try { navigator.vibrate && navigator.vibrate(70); } catch (e) {} }
+  var ac = null;
+  function bip(cao) {
+    try { var A = window.AudioContext || window.webkitAudioContext; ac = ac || new A(); var o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = cao ? 1700 : 380; g.gain.value = .09; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + (cao ? .08 : .25)); } catch (e) {}
+  }
+
+  /* ---------- Nhận mã (từ camera hoặc gõ tay) ---------- */
+  function nhanMa(ma, tuTay) {
+    ma = String(ma || '').trim();
+    if (!ma) return;
+    var now = Date.now();
+    if (!tuTay && ma === cuoi.ma && now - cuoi.luc < 2000) return;   // mã còn nằm trong khung -> không cộng liên tục
+    cuoi = { ma: ma, luc: now };
+    $('khung').classList.add('ok'); setTimeout(function () { $('khung').classList.remove('ok'); }, 250);
+    var id = now + '-' + Math.random().toString(36).slice(2, 6);
+    var dong = { id: id, ma: ma, ten: '', tt: 'cho' };
+    daQuet.unshift(dong); veDS();
+    if (phieu && !phieu.closed) {
+      try {
+        phieu.postMessage({ tamchay: 'ma', ma: ma, id: id }, '*');
+        bao('cho', '⏳ ' + esc(ma) + ' – đang tìm trong danh mục...');
+        cho[id] = setTimeout(function () {         // phiếu chưa trả lời (điện thoại tạm dừng tab nền) -> vẫn đã gửi
+          if (dong.tt === 'cho') { dong.tt = 'gui'; veDS(); bao('ok', '✔ Đã gửi mã ' + esc(ma) + ' về phiếu'); }
+        }, 3000);
+      } catch (e) { dong.tt = 'loi'; dong.ten = 'Không gửi được về phiếu'; veDS(); }
+      rung(); bip(true);
+    } else {
+      dong.tt = 'gui'; veDS(); rung(); bip(true);
+      bao('ok', '✔ ' + esc(ma));
+      canh('Trang này không được mở từ phiếu nên chưa tự điền được. Quét xong bấm <b>Xong</b> để sao chép danh sách mã, rồi dán vào ô "Đọc tin nhắn" trên phiếu.');
+    }
+  }
+  function guiTay() { var i = $('maTay'); nhanMa(i.value, true); i.value = ''; }
+
+  // Phiếu trả lời: tìm thấy / không thấy sản phẩm
+  window.addEventListener('message', function (e) {
+    var d = e.data || {};
+    if (d.tamchay !== 'kq') return;
+    var dong = daQuet.filter(function (x) { return x.id === d.id; })[0];
+    if (!dong) return;
+    clearTimeout(cho[d.id]);
+    if (d.ok) { dong.tt = 'ok'; dong.ten = d.ten + (d.sl ? ' – SL ' + d.sl : ''); bao('ok', '✔ ' + esc(d.ten) + (d.sl ? ' – SL ' + esc(d.sl) : '')); }
+    else { dong.tt = 'x'; dong.ten = d.loi || 'Mã chưa có trong danh mục'; bao('loi', '✖ ' + esc(dong.ma) + ': ' + esc(dong.ten)); bip(false); }
+    veDS();
+  });
+
+  function veDS() {
+    $('dem').textContent = daQuet.length + ' mã';
+    $('ds').innerHTML = daQuet.slice(0, 50).map(function (x) {
+      var c = x.tt === 'ok' ? 'v' : (x.tt === 'x' || x.tt === 'loi' ? 'x' : '');
+      var nhan = x.tt === 'cho' ? '⏳' : x.tt === 'gui' ? 'đã gửi' : esc(x.ten);
+      return '<div><span class="' + c + '">' + (c === 'v' ? '✔ ' : c === 'x' ? '✖ ' : '') + nhan + '</span><small>' + esc(x.ma) + '</small></div>';
+    }).join('');
+  }
+
+  /* ---------- Camera ---------- */
+  var DANG = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'];
+  function batCamera() {
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      canh('Trình duyệt không cho dùng camera ở trang này (cần mở bằng địa chỉ https:// trong Safari hoặc Chrome). Vẫn gõ mã tay được ở ô dưới.');
+      return;
+    }
+    if ('BarcodeDetector' in window) {
+      BarcodeDetector.getSupportedFormats().then(function (f) {
+        var co = DANG.filter(function (x) { return f.indexOf(x) >= 0; });
+        if (co.length >= 3) camGoc(co); else camThuVien();
+      }).catch(camThuVien);
+    } else camThuVien();
+  }
+  // Android Chrome: bộ đọc mã có sẵn của trình duyệt (nhanh, nhẹ)
+  function camGoc(dang) {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+      .then(function (st) {
+        stream = st; track = st.getVideoTracks()[0];
+        var v = document.createElement('video'); v.setAttribute('playsinline', ''); v.muted = true; v.srcObject = st;
+        $('reader').appendChild(v); v.play();
+        var det = new BarcodeDetector({ formats: dang });
+        (function quet() {
+          det.detect(v).then(function (ds) { if (ds && ds.length) nhanMa(ds[0].rawValue); })
+            .catch(function () {}).then(function () { setTimeout(quet, 150); });
+        })();
+      }).catch(loiCam);
+  }
+  // iPhone Safari & máy khác: thư viện html5-qrcode
+  function camThuVien() {
+    if (!window.Html5Qrcode) { canh('Không tải được bộ đọc mã (kiểm tra mạng rồi mở lại trang). Vẫn gõ mã tay được ở ô dưới.'); return; }
+    var F = Html5QrcodeSupportedFormats;
+    qr = new Html5Qrcode('reader', { formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39], verbose: false,
+                                     experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+    qr.start({ facingMode: 'environment' },
+      { fps: 12, qrbox: function (w, h) { return { width: Math.floor(w * .84), height: Math.max(80, Math.floor(h * .26)) }; }, aspectRatio: window.innerHeight / window.innerWidth },
+      function (txt) { nhanMa(txt); }, function () {})
+      .then(function () { $('khung').style.display = 'none'; })
+      .catch(loiCam);
+  }
+  function loiCam(e) {
+    var m = String((e && (e.name || e.message)) || e || '');
+    if (/NotAllowed|Permission/i.test(m)) canh('Chưa cho phép dùng camera. iPhone: Cài đặt → Safari → Camera → <b>Cho phép</b> (hoặc bấm <b>aA</b> trên thanh địa chỉ → Cài đặt trang web → Camera). Android: bấm 🔒 cạnh địa chỉ → Quyền → Camera. Rồi tải lại trang.');
+    else if (/NotFound|Overconstrained/i.test(m)) canh('Không tìm thấy camera sau.');
+    else if (/NotReadable|TrackStart/i.test(m)) canh('Camera đang được ứng dụng khác dùng. Tắt ứng dụng đó rồi tải lại trang.');
+    else canh('Không mở được camera: ' + esc(m));
+  }
+  function batDen() {
+    den = !den;
+    try {
+      if (qr && qr.applyVideoConstraints) qr.applyVideoConstraints({ advanced: [{ torch: den }] }).catch(function () { bao('loi', 'Máy không hỗ trợ bật đèn'); });
+      else if (track) track.applyConstraints({ advanced: [{ torch: den }] }).catch(function () { bao('loi', 'Máy không hỗ trợ bật đèn'); });
+    } catch (e) { bao('loi', 'Máy không hỗ trợ bật đèn'); }
+  }
+  function tatCamera() {
+    try { if (qr) qr.stop().catch(function () {}); } catch (e) {}
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+  }
+  function xong() {
+    tatCamera();
+    if (phieu && !phieu.closed) { try { phieu.postMessage({ tamchay: 'xongQuet' }, '*'); phieu.focus(); } catch (e) {} window.close(); return; }
+    // Không có phiếu: sao chép danh sách mã để dán vào phiếu
+    var txt = daQuet.slice().reverse().map(function (x) { return x.ma; }).join('\n');
+    if (navigator.clipboard && txt) navigator.clipboard.writeText(txt).then(function () { bao('ok', 'Đã sao chép ' + daQuet.length + ' mã – dán vào ô "Đọc tin nhắn" trên phiếu'); });
+    else if (!txt) window.close();
+  }
+  window.addEventListener('pagehide', tatCamera);
+  if (!phieu) canh('Mở trang này bằng nút 📷 trên phiếu để mã tự điền vào phiếu.');
+  batCamera();
+</script>
+</body>
+</html>
